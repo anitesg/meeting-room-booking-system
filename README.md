@@ -18,45 +18,6 @@ A simple full-stack implementation of the Mirafra assignment.
 - Five sample rooms
 - PostgreSQL exclusion constraint to protect against simultaneous conflicting requests
 
-## 1. Start PostgreSQL
-
-The easiest option is Docker:
-
-```bash
-docker compose up -d db
-```
-
-Or use an existing PostgreSQL server and update `DATABASE_URL` in `backend/.env`.
-
-## 2. Start the backend
-
-```bash
-cd backend
-python -m venv .venv
-# Windows:
-.venv\Scripts\activate
-# macOS/Linux:
-source .venv/bin/activate
-pip install -r requirements.txt
-copy .env.example .env
-uvicorn app.main:app --reload
-```
-
-On macOS/Linux, use `cp .env.example .env` instead of `copy`.
-
-API docs: http://localhost:8000/docs
-
-The backend creates tables and inserts five sample rooms on first startup.
-
-## 3. Start the frontend
-
-Open another terminal:
-
-```bash
-cd frontend
-npm install
-npm run dev
-```
 
 Open the URL printed by Vite (normally http://localhost:5173).
 
@@ -75,8 +36,3 @@ Open the URL printed by Vite (normally http://localhost:5173).
 - `DELETE /api/bookings/{booking_id}`
 - `GET /api/dashboard`
 
-## Submission checklist
-- Source code: `backend/` and `frontend/`
-- Database schema: SQLAlchemy models in `backend/app/models.py`
-- Sample rooms: `backend/app/seed.py`
-- Setup: this README
