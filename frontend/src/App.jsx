@@ -49,7 +49,7 @@ export default function App() {
     } catch(e) { setError(e.message); }
     finally { setLoading(false); }
   }
-  useEffect(() => { request('/seed').then(load).catch(e=>{setError(e.message);setLoading(false)}); }, []);
+  useEffect(() => { load(); }, []);
   useEffect(() => { if (!loading) load(); }, [capacity]);
 
   async function submit(e) {
@@ -151,3 +151,4 @@ export default function App() {
   </main>;
 }
 function Stat({label,value}) { return <article className="stat"><span>{label}</span><strong>{value ?? '—'}</strong></article>; }
+

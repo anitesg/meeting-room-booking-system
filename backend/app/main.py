@@ -16,6 +16,7 @@ app.add_middleware(
     allow_origins=[
         "http://localhost:5173",
         "http://localhost:5174",
+        "http://localhost:5177",
     ],
     allow_credentials=True,
     allow_methods=["*"],
@@ -144,3 +145,4 @@ def dashboard(db: Session = Depends(get_db)):
         occupied_rooms=occupied_rooms,
         available_rooms=max(total_rooms - occupied_rooms, 0),
     )
+
