@@ -1,3 +1,4 @@
+
 # Room Board: Meeting Room Booking System
 React (Vite) + FastAPI + PostgreSQL.
 
@@ -42,3 +43,4 @@ The schema and 6 sample rooms are created automatically on backend start (`backe
 - Booking form: enter your email, click "Send verification code", type the 6-digit code, then book. Codes last 10 minutes, allow 5 attempts, and a verified address stays valid for 30 minutes. Editing a booking only needs a new code if the email is changed.
 - Real inboxes: copy `.env.example` to `.env`, fill in your SMTP details (Gmail needs an app password), and run `docker compose up --build`. Without `.env`, all emails go to Mailpit at http://localhost:8025.
 - Limitation: verification proves access to the inbox for that session; there is still no login, so anyone can book under any name.
+
