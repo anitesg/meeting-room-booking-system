@@ -50,24 +50,4 @@ The schema and 6 sample rooms are created automatically on backend start (`backe
 - QR code: the Rooms page QR button shows a code that opens the booking form for that room. For phones to open it, view the app at your computer's network address (for example http://192.168.1.5:5173) before generating the code.
 - Bookings page: Export CSV downloads the bookings currently shown (filters apply).
 
-## Accounts and roles (start here)
-- Run `start.bat` (Windows) or `./start.sh` (Mac/Linux), or `docker compose up --build`, then open http://localhost:5173. Docker Desktop must be running.
-- Demo logins: **admin@roomboard.com / admin123** (admin) and **employee@roomboard.com / employee123** (employee). Change them before any real use. Set `JWT_SECRET` in `.env` for a real deployment.
-- Register: name, email, a 6-digit code emailed to that address (shown in Mailpit at http://localhost:8025 locally), and a password. Passwords are hashed with PBKDF2; sessions use a signed JWT valid for 12 hours.
-- Roles: employees book rooms and manage only their own bookings. Admins also add, edit and delete rooms, manage user roles and see the activity log.
-- Bookings are made under the logged-in person's name and email (no typing), so confirmation emails go to the account email.
-- Extras: Users page (admins), Activity log (admins), "Add to calendar" .ics download, change password, "Only my bookings" filter.
-- Limitation: no password reset or account lockout yet.
 
-## Latest additions
-- Calendar: drag across free time (30-minute steps) to book it; click a meeting to edit.
-- Notification bell: booking confirmed, someone else changed or cancelled your booking, room released, reminder, and waitlist alerts (checked every 30 seconds).
-- Rooms: star your favorite rooms (they sort first) and search by name or location.
-- Waitlist: when a slot is taken, "Join the waitlist for this slot". When that exact slot becomes completely free (cancellation or no-show release) you get a bell notification. Manage entries under Bookings > My waitlist.
-
-## Strong extras
-- Real 3D meeting room (three.js) on the login page that follows the mouse. If WebGL is unavailable the CSS 3D scene is used.
-- Approval flow: rooms marked "Bookings need admin approval" (Kalam by default; admins can toggle it in Edit room) and any booking with equipment requests wait as Pending. Admins get a bell notification and Approve / Reject buttons under Bookings. Pending bookings hold the slot, are not checked in or auto-released, and rejecting frees the slot (and alerts the waitlist). Admin bookings are confirmed instantly.
-- Equipment requests: Catering, Extra chairs, Projector setup, Video call setup.
-- Agenda or notes on every booking, shown in the list.
-- Invite colleagues: invited people get a bell notification and email, and the booking appears under their "Only my bookings" filter.
