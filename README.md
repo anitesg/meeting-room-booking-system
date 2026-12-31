@@ -50,4 +50,43 @@ The schema and 6 sample rooms are created automatically on backend start (`backe
 - QR code: the Rooms page QR button shows a code that opens the booking form for that room. For phones to open it, view the app at your computer's network address (for example http://192.168.1.5:5173) before generating the code.
 - Bookings page: Export CSV downloads the bookings currently shown (filters apply).
 
+## Accounts and roles (start here)
+- Run `start.bat` (Windows) or `./start.sh` (Mac/Linux), or `docker compose up --build`, then open http://localhost:5173. Docker Desktop must be running.
+- Demo logins: **admin@roomboard.com / admin123** (admin) and **employee@roomboard.com / employee123** (employee). Change them before any real use. Set `JWT_SECRET` in `.env` for a real deployment.
+- Register: name, email, a 6-digit code emailed to that address (shown in Mailpit at http://localhost:8025 locally), and a password. Passwords are hashed with PBKDF2; sessions use a signed JWT valid for 12 hours.
+- Roles: employees book rooms and manage only their own bookings. Admins also add, edit and delete rooms, manage user roles and see the activity log.
+- Bookings are made under the logged-in person's name and email (no typing), so confirmation emails go to the account email.
+- Extras: Users page (admins), Activity log (admins), "Add to calendar" .ics download, change password, "Only my bookings" filter.
+- Limitation: no password reset or account lockout yet.
 
+## Latest additions
+- Calendar: drag across free time (30-minute steps) to book it; click a meeting to edit.
+- Notification bell: booking confirmed, someone else changed or cancelled your booking, room released, reminder, and waitlist alerts (checked every 30 seconds).
+- Rooms: star your favorite rooms (they sort first) and search by name or location.
+- Waitlist: when a slot is taken, "Join the waitlist for this slot". When that exact slot becomes completely free (cancellation or no-show release) you get a bell notification. Manage entries under Bookings > My waitlist.
+
+## Strong extras
+- Real 3D meeting room (three.js) on the login page that follows the mouse. If WebGL is unavailable the CSS 3D scene is used.
+- Approval flow: rooms marked "Bookings need admin approval" (Kalam by default; admins can toggle it in Edit room) and any booking with equipment requests wait as Pending. Admins get a bell notification and Approve / Reject buttons under Bookings. Pending bookings hold the slot, are not checked in or auto-released, and rejecting frees the slot (and alerts the waitlist). Admin bookings are confirmed instantly.
+- Equipment requests: Catering, Extra chairs, Projector setup, Video call setup.
+- Agenda or notes on every booking, shown in the list.
+- Invite colleagues: invited people get a bell notification and email, and the booking appears under their "Only my bookings" filter.
+
+## Smart room recommendation ("Find best room")
+- Rooms page > "Find your best meeting room": enter participants, date, start and end time and the amenities you need.
+- `GET /api/rooms/recommend` keeps only rooms that are free in that window and big enough, then ranks them: fewest spare seats first, a small penalty for unneeded extra amenities, and a bonus for your favorite rooms. A room missing a requested amenity is only shown when nothing matches everything.
+- The best match shows why it was chosen and a "Book this room" button that opens the booking form already filled in.
+
+## Interactive floor map
+- Sidebar > Floor map: a plan of the office with every room drawn as a clickable block. Green = available, red = occupied, grey (hatched) = unavailable.
+- Use the date and time boxes to see the office at any moment; "Live (now)" follows the clock and refreshes every 30 seconds.
+- Click a room to see its capacity, location, amenities, the booking in progress (title, organizer, time, agenda), the day's schedule, and a "Book this room" button that opens the form prefilled.
+- Admins mark a room unavailable (maintenance or closed) in Rooms > Edit room. Unavailable rooms are grey, cannot be booked, and are skipped by "Find best room".
+- Layout: the largest rooms get the largest spots on the plan; extra rooms continue in a row below.
+
+## Check-in, countdown and auto-release
+- Lifecycle: Pending (if approval is needed) -> Confirmed -> Checked in -> ends, or Confirmed -> Released if nobody checks in.
+- Check-in opens 10 minutes before the start and closes after the grace period (default 10 minutes, set `CHECKIN_GRACE_MINUTES` in `.env`).
+- Countdowns: "Starts in...", "Check in within 07:42 or the room is released", then "Ends in..." once you are checked in. Your own meeting appears as a card at the top of the dashboard with a Check in button.
+- Auto-release: a background job runs every 30 seconds and releases unclaimed bookings with one atomic `DELETE ... RETURNING`, so a last-second check-in and the release can never both win. Each release is written to the activity log, the organizer gets a bell notification and an email, and anyone on the waitlist for that slot is alerted.
+- Pending (not yet approved) bookings are never auto-released.

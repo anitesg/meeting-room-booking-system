@@ -80,11 +80,11 @@ log = logging.getLogger("mail")
 def send_mail(to, subject, body):
     """Send via SMTP; with no SMTP_HOST set, just log the email (dev mode). Never raises."""
     if not to:
-        return
+        return True
     host = os.getenv("SMTP_HOST")
     if not host:
         log.warning("EMAIL (SMTP not configured) to=%s subject=%s\n%s", to, subject, body)
-        return
+        return True
     try:
         m = EmailMessage()
         m["From"], m["To"], m["Subject"] = os.getenv("SMTP_FROM") or os.getenv("SMTP_USER") or "rooms@example.com", to, subject
@@ -94,8 +94,10 @@ def send_mail(to, subject, body):
                 srv.starttls()
                 srv.login(os.getenv("SMTP_USER"), os.getenv("SMTP_PASSWORD", ""))
             srv.send_message(m)
+        return True
     except Exception:
         log.exception("Could not send email to %s", to)
+        return False
 
 
 def when(b):
@@ -121,18 +123,21 @@ def send_reminders():
                   f"Hi {b['employee_name']},\n\nYour meeting starts in less than 15 minutes.\nRoom: {b['room_name']}\nWhen: {when(b)}\n")
 
 
-RELEASE_MIN = 10
+RELEASE_MIN = int(os.getenv("CHECKIN_GRACE_MINUTES", "10"))
 
 
 def release_unclaimed():
-    """Free the room when nobody checked in within RELEASE_MIN minutes of the start."""
+    """Free rooms nobody checked in to. It is ONE atomic DELETE ... RETURNING, so a check-in and the
+    release can never both win, and two app instances can never release the same booking twice."""
     now = dt.datetime.now()
     with engine.begin() as c:
-        gone = q(c, """select b.*, r.name room_name from bookings b join rooms r on r.id = b.room_id
-                       where not b.checked_in and b.status = 'confirmed' and b.start_time <= :cut and b.end_time > :n""",
+        gone = q(c, """delete from bookings b using rooms r
+                       where r.id = b.room_id and not b.checked_in and b.status = 'confirmed'
+                         and b.start_time <= :cut and b.end_time > :n
+                       returning b.*, r.name as room_name""",
                  cut=now - dt.timedelta(minutes=RELEASE_MIN), n=now)
         for b in gone:
-            c.execute(text("delete from bookings where id = :i"), {"i": b["id"]})
+            audit(c, "system", "booking.release", f"No check-in within {RELEASE_MIN} min: {b['title']} · {b['room_name']} · {b['start_time']:%d %b %H:%M}")
             push(c, b["user_id"], f"Room released: nobody checked in for '{b['title']}' in {b['room_name']}.")
             fill_waitlist(c, b["room_id"])
     for b in gone:
@@ -147,7 +152,7 @@ async def reminder_loop():
             await asyncio.to_thread(release_unclaimed)
         except Exception:
             log.exception("Reminder run failed")
-        await asyncio.sleep(60)
+        await asyncio.sleep(30)
 
 
 def require_verified(c, email):
@@ -233,7 +238,7 @@ CLASH = "b.room_id = {r} and b.start_time < :e and b.end_time > :s and b.id <> :
 
 
 def free_rooms(c, s, e, attendees, exclude=0):
-    return q(c, f"""select r.* from rooms r where r.capacity >= :a and not exists
+    return q(c, f"""select r.* from rooms r where r.capacity >= :a and not r.unavailable and not exists
         (select 1 from bookings b where {CLASH.format(r='r.id')}) order by r.capacity, r.name""",
              a=attendees, s=s, e=e, x=exclude)
 
@@ -242,6 +247,8 @@ def validate(c, b: BookingIn, exclude=0):
     room = (q(c, "select * from rooms where id = :i", i=b.room_id) or [None])[0]
     if not room:
         raise HTTPException(404, "Meeting room not found.")
+    if room["unavailable"]:
+        raise HTTPException(422, f"{room['name']} is currently unavailable.")
     if b.end_time <= b.start_time:
         raise HTTPException(422, "End time must be later than start time.")
     if b.start_time.date() != b.end_time.date():
@@ -273,7 +280,7 @@ class CodeIn(EmailIn):
 
 
 @app.post("/api/email/send-code")
-def send_code(e: EmailIn, bg: BackgroundTasks):
+def send_code(e: EmailIn):
     email, now = e.email.lower(), dt.datetime.now()
     with engine.begin() as c:
         old = q(c, "select sent_at from email_verifications where email = :e", e=email)
@@ -283,9 +290,13 @@ def send_code(e: EmailIn, bg: BackgroundTasks):
         c.execute(text("""insert into email_verifications (email, code, expires_at, sent_at, attempts) values (:e, :c, :x, :n, 0)
             on conflict (email) do update set code = :c, expires_at = :x, sent_at = :n, attempts = 0"""),
                   {"e": email, "c": code, "x": now + dt.timedelta(minutes=10), "n": now})
-    bg.add_task(send_mail, email, "Your Room Board verification code",
-                f"Your Room Board verification code is {code}. It expires in 10 minutes.\nIf you did not ask for it, ignore this email.\n")
-    return {"sent": True}
+    ok = send_mail(email, "Your Room Board verification code",
+                   f"Your Room Board verification code is {code}. It expires in 10 minutes.\nIf you did not ask for it, ignore this email.\n")
+    if ok is False:
+        with engine.begin() as c:
+            c.execute(text("update email_verifications set sent_at = null where email = :e"), {"e": email})
+        raise HTTPException(502, "Could not send the email. Check the SMTP settings in your .env file (run: docker compose logs backend).")
+    return {"sent": True, "real": os.getenv("SMTP_HOST", "mailpit") not in ("", "mailpit")}
 
 
 @app.post("/api/email/verify")
@@ -420,6 +431,7 @@ class RoomIn(BaseModel):
     amenities: str = Field("", max_length=200)
     image_url: str = Field("", max_length=300)
     needs_approval: bool = False
+    unavailable: bool = False
 
 
 @app.post("/api/rooms", status_code=201)
@@ -427,8 +439,8 @@ def add_room(r: RoomIn, request: Request):
     admin(request)
     try:
         with engine.begin() as c:
-            return q(c, "insert into rooms (name, capacity, location, amenities, image_url, needs_approval) "
-                        "values (:name, :capacity, :location, :amenities, :image_url, :needs_approval) returning *", **r.model_dump())[0]
+            return q(c, "insert into rooms (name, capacity, location, amenities, image_url, needs_approval, unavailable) "
+                        "values (:name, :capacity, :location, :amenities, :image_url, :needs_approval, :unavailable) returning *", **r.model_dump())[0]
     except IntegrityError:
         raise HTTPException(409, "A room with that name already exists.")
 
@@ -439,7 +451,7 @@ def edit_room(rid: int, r: RoomIn, request: Request):
     try:
         with engine.begin() as c:
             row = q(c, "update rooms set name=:name, capacity=:capacity, location=:location, amenities=:amenities, "
-                       "image_url=:image_url, needs_approval=:needs_approval where id=:i returning *", i=rid, **r.model_dump())
+                       "image_url=:image_url, needs_approval=:needs_approval, unavailable=:unavailable where id=:i returning *", i=rid, **r.model_dump())
             if not row:
                 raise HTTPException(404, "Meeting room not found.")
             if q(c, "select 1 from bookings where room_id = :i and end_time > :n and attendees > :cap limit 1",
@@ -576,6 +588,52 @@ def decide(bid: int, d: DecisionIn, bg: BackgroundTasks, request: Request):
     if b["employee_email"]:
         bg.add_task(send_mail, b["employee_email"], f"Booking {word}: {b['title']}", f"Hi {b['employee_name']},\n\nAn admin {word} your booking.\n{slot}\n")
     return {"status": "confirmed" if d.approve else "rejected"}
+
+
+def _reason(r, attendees, want, fav):
+    bits = [f"Seats {r['capacity']} for {attendees} people ({r['spare_seats']} spare)"]
+    if want:
+        bits.append("has all the amenities you asked for")
+    if not r["extras"]:
+        bits.append("no unnecessary extras")
+    if fav:
+        bits.append("one of your favorites")
+    if r["needs_approval"]:
+        bits.append("needs admin approval")
+    return ". ".join(bits) + "."
+
+
+@app.get("/api/rooms/recommend")
+def recommend(attendees: int, start_time: dt.datetime, end_time: dt.datetime, amenities: str = "", request: Request = None):
+    if attendees < 1:
+        raise HTTPException(422, "Enter at least 1 participant.")
+    if end_time <= start_time:
+        raise HTTPException(422, "End time must be later than start time.")
+    if start_time < dt.datetime.now():
+        raise HTTPException(422, "Pick a time in the future.")
+    want = [a.strip().lower() for a in amenities.split(",") if a.strip()]
+    with engine.connect() as c:
+        free = free_rooms(c, start_time, end_time, attendees)
+        favs = {r["room_id"] for r in q(c, "select room_id from favorites where user_id = :u", u=request.state.user["id"])}
+    ranked = []
+    for r in free:
+        have = [a.strip().lower() for a in r["amenities"].split(",") if a.strip()]
+        r["missing"] = [w for w in want if not any(w in h for h in have)]
+        r["extras"] = [h for h in have if not any(w in h for w in want)]
+        r["spare_seats"] = r["capacity"] - attendees
+        r["score"] = r["spare_seats"] + 0.5 * len(r["extras"]) - (2 if r["id"] in favs else 0) + 100 * len(r["missing"])
+        r["reason"] = _reason(r, attendees, want, r["id"] in favs) if not r["missing"] else \
+            f"Seats {r['capacity']} for {attendees} people, but it has no {', '.join(r['missing'])}."
+        ranked.append(r)
+    ranked.sort(key=lambda r: r["score"])
+    full = [r for r in ranked if not r["missing"]]
+    return {"best": full[0] if full else None, "others": full[1:3],
+            "partial": [] if full else ranked[:3]}
+
+
+@app.get("/api/config")
+def config():
+    return {"grace_minutes": RELEASE_MIN}
 
 
 @app.get("/api/rooms/{rid}/next-slot")
@@ -750,5 +808,6 @@ def dashboard():
         today = q(c, "select count(*) n from bookings where start_time >= :a and start_time < :b",
                   a=day, b=day + dt.timedelta(days=1))[0]["n"]
         busy = [r["room_id"] for r in q(c, "select distinct room_id from bookings where start_time <= :n and end_time > :n", n=now)]
+        unav = q(c, "select count(*) n from rooms where unavailable")[0]["n"]
     return {"total_rooms": total, "bookings_today": today, "occupied": len(busy),
-            "available": total - len(busy), "occupied_room_ids": busy}
+            "available": max(0, total - len(busy) - unav), "occupied_room_ids": busy}

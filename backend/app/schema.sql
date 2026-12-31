@@ -44,4 +44,5 @@ ALTER TABLE bookings ADD COLUMN IF NOT EXISTS agenda VARCHAR(1000) NOT NULL DEFA
 ALTER TABLE bookings ADD COLUMN IF NOT EXISTS equipment VARCHAR(200) NOT NULL DEFAULT '';
 CREATE TABLE IF NOT EXISTS booking_invites (booking_id INT NOT NULL REFERENCES bookings(id) ON DELETE CASCADE, user_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE, PRIMARY KEY (booking_id, user_id));
 UPDATE rooms SET needs_approval = true WHERE name = 'Kalam' AND NOT EXISTS (SELECT 1 FROM audit_log WHERE action = 'seed.approval');
-INSERT INTO audit_log (actor, action, detail) SELECT 'system', 'seed.approval', 'Kalam requires approval' WHERE NOT EXISTS (SELECT 1 FROM audit_log WHERE action = 'seed.approval')
+INSERT INTO audit_log (actor, action, detail) SELECT 'system', 'seed.approval', 'Kalam requires approval' WHERE NOT EXISTS (SELECT 1 FROM audit_log WHERE action = 'seed.approval');
+ALTER TABLE rooms ADD COLUMN IF NOT EXISTS unavailable BOOLEAN NOT NULL DEFAULT false

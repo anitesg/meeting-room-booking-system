@@ -247,3 +247,51 @@ def test_agenda_and_invited_colleague_sees_booking(client):
     mine = emp.get("/api/bookings", params={"mine": "true"}).json()
     assert [x["id"] for x in mine] == [b["id"]] and mine[0]["invitee_names"] == "Ravi"
     assert any("invited you" in n["message"] for n in emp.get("/api/notifications").json()["items"])
+
+
+def test_send_code_reports_smtp_failure(client, monkeypatch):
+    monkeypatch.setattr("app.main.send_mail", lambda to, subject, body: False)
+    assert client.post("/api/email/send-code", json={"email": "x@example.com"}).status_code == 502
+    monkeypatch.setattr("app.main.send_mail", lambda to, subject, body: None)
+    assert client.post("/api/email/send-code", json={"email": "x@example.com"}).status_code == 200
+
+
+def test_recommend_picks_smallest_room_with_all_amenities(client):
+    t = {"start_time": (DAY + dt.timedelta(hours=10)).isoformat(), "end_time": (DAY + dt.timedelta(hours=11)).isoformat()}
+    res = client.get("/api/rooms/recommend", params={"attendees": 8, "amenities": "Projector,Whiteboard", **t}).json()
+    assert res["best"]["name"] == "Dhruva" and res["best"]["missing"] == []
+    res = client.get("/api/rooms/recommend", params={"attendees": 8, "amenities": "video conferencing", **t}).json()
+    assert res["best"]["name"] == "Raman"          # exact fit beats the bigger rooms
+    client.post("/api/bookings", json=body(room(client, "Dhruva"), 10, 11))
+    res = client.get("/api/rooms/recommend", params={"attendees": 8, "amenities": "Projector,Whiteboard", **t}).json()
+    assert res["best"] is None and res["partial"] and res["partial"][0]["missing"]
+
+
+def test_recommend_validates_input(client):
+    t = {"start_time": (DAY + dt.timedelta(hours=11)).isoformat(), "end_time": (DAY + dt.timedelta(hours=10)).isoformat()}
+    assert client.get("/api/rooms/recommend", params={"attendees": 4, **t}).status_code == 422
+
+
+def test_unavailable_room_cannot_be_booked_or_recommended(client):
+    r = room(client, "Aryabhata")
+    t = {"start_time": (DAY + dt.timedelta(hours=10)).isoformat(), "end_time": (DAY + dt.timedelta(hours=11)).isoformat()}
+    with engine.begin() as c:
+        c.execute(text("update rooms set unavailable = true where name = 'Aryabhata'"))
+    try:
+        assert client.post("/api/bookings", json=body(r, 10, 11)).status_code == 422
+        assert client.get("/api/rooms/recommend", params={"attendees": 2, **t}).json()["best"]["name"] != "Aryabhata"
+        assert client.get("/api/dashboard").json()["available"] <= 5
+    finally:
+        with engine.begin() as c:
+            c.execute(text("update rooms set unavailable = false where name = 'Aryabhata'"))
+
+
+def test_release_is_logged_and_grace_period_is_exposed(client, monkeypatch):
+    monkeypatch.setattr("app.main.send_mail", lambda *a: None)
+    now = dt.datetime.now()
+    _insert(room(client), now - dt.timedelta(minutes=15), now + dt.timedelta(minutes=30))
+    release_unclaimed()
+    release_unclaimed()          # a second run must find nothing and change nothing
+    log = [a for a in client.get("/api/activity").json() if a["action"] == "booking.release"]
+    assert len(log) == 1
+    assert client.get("/api/config").json()["grace_minutes"] == 10

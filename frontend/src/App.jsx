@@ -57,14 +57,14 @@ const PATHS = {
   list: 'M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01', cal: 'M4 5h16v16H4zM4 10h16M9 3v4M15 3v4',
   clock: 'M12 3a9 9 0 100 18 9 9 0 000-18zM12 7v5l3 2', check: 'M5 13l4 4L19 7', plus: 'M12 5v14M5 12h14',
   moon: 'M21 13A9 9 0 1111 3a7 7 0 0010 10z', user: 'M20 21v-2a4 4 0 00-4-4H8a4 4 0 00-4 4v2M12 11a4 4 0 100-8 4 4 0 000 8z',
-  bell: 'M6 8a6 6 0 0112 0c0 7 3 9 3 9H3s3-2 3-9M10 21a2 2 0 004 0', mail: 'M4 6h16v12H4zM4 7l8 6 8-6', lock: 'M6 11h12v10H6zM8 11V7a4 4 0 018 0v4', eye: 'M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12zM12 9a3 3 0 100 6 3 3 0 000-6z',
+  map: 'M9 3L3 5v16l6-2 6 2 6-2V3l-6 2-6-2zM9 3v16M15 5v16', bell: 'M6 8a6 6 0 0112 0c0 7 3 9 3 9H3s3-2 3-9M10 21a2 2 0 004 0', mail: 'M4 6h16v12H4zM4 7l8 6 8-6', lock: 'M6 11h12v10H6zM8 11V7a4 4 0 018 0v4', eye: 'M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12zM12 9a3 3 0 100 6 3 3 0 000-6z',
   eyeoff: 'M3 3l18 18M10.6 6.2A9.8 9.8 0 0112 6c6 0 10 6 10 6a17 17 0 01-3.2 3.8M6.5 6.9C3.7 8.7 2 12 2 12s4 7 10 7c1.6 0 3-.4 4.3-1M9.9 9.9a3 3 0 004.2 4.2',
 };
 const Icon = ({ n, s = 18 }) => (
   <svg width={s} height={s} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d={PATHS[n]} /></svg>
 );
 
-function Dashboard({ tick }) {
+function Dashboard({ tick, notify, onChanged }) {
   const st = useLoad(api.stats, [tick]);
   const rooms = useLoad(() => api.rooms(), [tick]);
   const bk = useLoad(() => api.bookings({ date: today() }), [tick]);
@@ -79,6 +79,7 @@ function Dashboard({ tick }) {
   ];
   return (
     <>
+      <NowCard list={list} notify={notify} onChanged={onChanged} />
       <div className="banner">
         <h2>Good {new Date().getHours() < 12 ? 'morning' : new Date().getHours() < 17 ? 'afternoon' : 'evening'}, here is your office today</h2>
         <p>{d ? `${d.bookings_today} meetings today · ${d.available} of ${d.total_rooms} rooms free right now` : 'Loading today’s numbers…'}</p>
@@ -133,10 +134,68 @@ function RoomArt({ r }) {
   );
 }
 
-function RoomModal({ init, onClose, onSaved }) {
-  const [f, setF] = useState({ name: init.name || '', capacity: init.capacity || 4, location: init.location || '', amenities: init.amenities || '', image_url: init.image_url || '', needs_approval: !!init.needs_approval });
+const AMEN = ['Projector', 'Video conferencing', 'Whiteboard', 'TV screen', 'Mics'];
+
+function RoomPick({ r, best, onPick }) {
+  return (
+    <div className={`pick ${best ? 'best' : ''}`}>
+      <RoomArt r={r} />
+      <div>
+        <h3>{best && <span className="tag free">Best match</span>} {r.name}</h3>
+        <p>Capacity: {r.capacity} people · {r.amenities || 'No extras'}</p>
+        {r.missing?.length > 0 && <p className="miss">Missing: {r.missing.join(', ')}</p>}
+        <p className="why">{r.reason}</p>
+      </div>
+      <button className="btn" onClick={() => onPick(r)}>Book this room</button>
+    </div>
+  );
+}
+
+function FindRoom({ onBook }) {
+  const [f, setF] = useState({ attendees: 6, date: today(), start: '10:00', end: '11:00', amenities: [] });
+  const [res, setRes] = useState(null);
   const [err, setErr] = useState('');
-  const canCheckIn = b => { if (b.status !== 'confirmed') return false; const t = Date.now(), st = new Date(b.start_time).getTime(); return t >= st - 6e5 && t <= st + 6e5; };
+  const [busy, setBusy] = useState(false);
+  const set = k => e => setF({ ...f, [k]: e.target.value });
+  const toggle = a => setF({ ...f, amenities: f.amenities.includes(a) ? f.amenities.filter(x => x !== a) : [...f.amenities, a] });
+  const search = async e => {
+    e.preventDefault(); setBusy(true); setErr(''); setRes(null);
+    try { setRes(await api.recommend({ attendees: f.attendees, amenities: f.amenities.join(','), start_time: `${f.date}T${f.start}`, end_time: `${f.date}T${f.end}` })); }
+    catch (x) { setErr(x.message); } finally { setBusy(false); }
+  };
+  const pick = r => onBook({ room_id: r.id, date: f.date, start: f.start, end: f.end, attendees: +f.attendees });
+  return (
+    <section className="panel find">
+      <h2>Find your best meeting room</h2>
+      <p className="sub">Tell us what you need and we will pick the room that fits best.</p>
+      <form onSubmit={search}>
+        <div className="find-grid">
+          <label>Participants<input type="number" min="1" required value={f.attendees} onChange={set('attendees')} /></label>
+          <label>Date<input type="date" min={today()} required value={f.date} onChange={set('date')} /></label>
+          <label>Start<input type="time" required value={f.start} onChange={set('start')} /></label>
+          <label>End<input type="time" required value={f.end} onChange={set('end')} /></label>
+        </div>
+        <div className="fieldset" style={{ marginBottom: 12 }}><span>Required amenities</span>
+          <div className="checks">{AMEN.map(a => <label key={a} className="chk"><input type="checkbox" checked={f.amenities.includes(a)} onChange={() => toggle(a)} />{a}</label>)}</div></div>
+        <button className="btn" disabled={busy}>{busy ? 'Searching…' : 'Find best room'}</button>
+      </form>
+      {err && <p className="state bad" style={{ marginTop: 12 }}>{err}</p>}
+      {res && (res.best ? <>
+        <RoomPick r={res.best} best onPick={pick} />
+        {res.others.length > 0 && <p className="sub" style={{ margin: '14px 0 0' }}>Other good options</p>}
+        {res.others.map(r => <RoomPick key={r.id} r={r} onPick={pick} />)}
+      </> : <>
+        <p className="state" style={{ marginTop: 12 }}>No free room has everything you asked for at that time.{res.partial.length ? ' Closest options:' : ' Try another time or fewer requirements.'}</p>
+        {res.partial.map(r => <RoomPick key={r.id} r={r} onPick={pick} />)}
+      </>)}
+    </section>
+  );
+}
+
+function RoomModal({ init, onClose, onSaved }) {
+  const [f, setF] = useState({ name: init.name || '', capacity: init.capacity || 4, location: init.location || '', amenities: init.amenities || '', image_url: init.image_url || '', needs_approval: !!init.needs_approval, unavailable: !!init.unavailable });
+  const [err, setErr] = useState('');
+  const canCheckIn = b => { if (b.status !== 'confirmed') return false; const t = Date.now(), st = new Date(b.start_time).getTime(); return t >= st - 6e5 && t <= st + grace * 6e4; };
   const checkIn = async b => { try { await api.checkIn(b.id); notify('Checked in. Enjoy your meeting!'); onChanged(); } catch (e) { notify(e.message, 'bad'); } };
   const set = k => e => setF({ ...f, [k]: e.target.value });
   const submit = async e => {
@@ -156,6 +215,7 @@ function RoomModal({ init, onClose, onSaved }) {
         <label>Amenities (comma separated)<input maxLength={200} value={f.amenities} onChange={set('amenities')} placeholder="Projector, Whiteboard" /></label>
         <label>Photo URL (optional, e.g. /rooms/boardroom.jpg)<input maxLength={300} value={f.image_url} onChange={set('image_url')} /></label>
         <label className="chk"><input type="checkbox" checked={f.needs_approval} onChange={e => setF({ ...f, needs_approval: e.target.checked })} />Bookings need admin approval</label>
+        <label className="chk"><input type="checkbox" checked={f.unavailable} onChange={e => setF({ ...f, unavailable: e.target.checked })} />Room is unavailable (maintenance or closed)</label>
         {err && <p className="state bad">{err}</p>}
         <div className="acts"><button type="button" className="btn ghost" onClick={onClose}>Close</button><button className="btn">Save room</button></div>
       </form>
@@ -199,6 +259,7 @@ function Rooms({ tick, onBook, notify, onChanged, admin }) {
   };
   return (
     <>
+      <FindRoom onBook={onBook} />
       <div className="bar">
         <label>Search<input placeholder="Room name or location" value={search} onChange={e => setSearch(e.target.value)} /></label>
         <label>Amenity<select value={amenity} onChange={e => setAmenity(e.target.value)}><option value="">Any</option>
@@ -214,7 +275,7 @@ function Rooms({ tick, onBook, notify, onChanged, admin }) {
             <div className="room" key={r.id}>
               <RoomArt r={r} />
               <div>
-                <h3><button className={`star ${r.is_favorite ? 'on' : ''}`} onClick={() => fav(r)} aria-label="Favorite">{r.is_favorite ? '★' : '☆'}</button>{r.name} <span className={`tag ${busy.includes(r.id) ? 'busy' : 'free'}`}>{busy.includes(r.id) ? 'Occupied' : 'Free now'}</span></h3>
+                <h3><button className={`star ${r.is_favorite ? 'on' : ''}`} onClick={() => fav(r)} aria-label="Favorite">{r.is_favorite ? '★' : '☆'}</button>{r.name} {r.unavailable ? <span className="tag off">Unavailable</span> : <span className={`tag ${busy.includes(r.id) ? 'busy' : 'free'}`}>{busy.includes(r.id) ? 'Occupied' : 'Free now'}</span>}</h3>
                 <p>{r.location} · {r.capacity} seats · {r.amenities || 'No extras'}{r.needs_approval ? ' · Needs approval' : ''}</p>
                 {sl && (sl.error ? <p className="slot">{sl.error}</p> : <p className="slot">Next free hour: {dayLabel(sl.start)} {time(sl.start)}–{time(sl.end)}
                   <button className="link" onClick={() => onBook({ room_id: r.id, date: sl.start.slice(0, 10), start: sl.start.slice(11, 16), end: sl.end.slice(11, 16) })}>Book it</button></p>)}
@@ -252,6 +313,8 @@ function Bookings({ tick, onEdit, onChanged, notify, me }) {
   const [who, setWho] = useState('');
   const [mine, setMine] = useState(false);
   const wl = useLoad(api.waitlist, [tick]);
+  const grace = useLoad(api.config, []).data?.grace_minutes ?? 10;
+  useNow(15000);
   const decide = async (b, approve) => { try { await api.decide(b.id, approve); notify(approve ? 'Booking approved' : 'Booking rejected'); onChanged(); } catch (e) { notify(e.message, 'bad'); } };
   const leave = async id => { try { await api.leaveWaitlist(id); notify('Removed from the waitlist'); onChanged(); } catch (e) { notify(e.message, 'bad'); } };
   const rooms = useLoad(() => api.rooms(), []);
@@ -285,7 +348,7 @@ function Bookings({ tick, onEdit, onChanged, notify, me }) {
             <div><h3>{b.title}{b.status === 'pending' && <span className="tag busy">Pending approval</span>}</h3>
               <p>{b.room_name} · {b.employee_name} · {b.attendees} attendees</p>
               {(b.equipment || b.invitee_names) && <p>{b.equipment && `Equipment: ${b.equipment}`}{b.equipment && b.invitee_names && ' · '}{b.invitee_names && `Invited: ${b.invitee_names}`}</p>}
-              {b.agenda && <p className="agenda">{b.agenda}</p>}</div>
+              {b.agenda && <p className="agenda">{b.agenda}</p>}<Countdown b={b} grace={grace} /></div>
             <div className="when"><b>{time(b.start_time)}–{time(b.end_time)}</b>{dayLabel(b.start_time)}</div>
             <div className="acts">{b.checked_in ? <span className="tag free">Checked in</span> : canCheckIn(b) && (me.role === 'admin' || b.user_id === me.id) && <button className="btn" onClick={() => checkIn(b)}>Check in</button>}{me.role === 'admin' && b.status === 'pending' && <><button className="btn" onClick={() => decide(b, true)}>Approve</button><button className="btn danger" onClick={() => decide(b, false)}>Reject</button></>}<button className="btn ghost" onClick={() => api.ics(b.id).catch(e => notify(e.message, 'bad'))}>Add to calendar</button>{(me.role === 'admin' || b.user_id === me.id) && <><button className="btn ghost" onClick={() => onEdit(b)}>Edit</button>
               <button className="btn danger" onClick={() => cancel(b)}>Cancel</button></>}</div>
@@ -304,7 +367,7 @@ function BookingModal({ init, onClose, onSaved }) {
   const [f, setF] = useState(edit
     ? { room_id: init.room_id, employee_name: init.employee_name, employee_email: init.employee_email || '', title: init.title, attendees: init.attendees, agenda: init.agenda || '', equipment: init.equipment ? init.equipment.split(', ') : [], invitees: init.invitee_ids || [],
         date: init.start_time.slice(0, 10), start: init.start_time.slice(11, 16), end: init.end_time.slice(11, 16) }
-    : { room_id: init?.room_id || '', employee_name: '', employee_email: '', title: '', attendees: 2, date: init?.date || today(), start: init?.start || '', end: init?.end || '', repeat_weeks: 0, agenda: '', equipment: [], invitees: [] });
+    : { room_id: init?.room_id || '', employee_name: '', employee_email: '', title: '', attendees: init?.attendees || 2, date: init?.date || today(), start: init?.start || '', end: init?.end || '', repeat_weeks: 0, agenda: '', equipment: [], invitees: [] });
   const [err, setErr] = useState(null);
   const [busy, setBusy] = useState(false);
   const [verified, setVerified] = useState(edit ? init.employee_email || '' : '');
@@ -433,7 +496,131 @@ function Calendar({ tick, onBook, onEdit }) {
   );
 }
 
-const TITLES = { users: 'Users', activity: 'Activity log', dashboard: 'Dashboard', calendar: 'Calendar', rooms: 'Meeting rooms', bookings: 'Bookings' };
+function useNow(ms = 1000) {
+  const [n, setN] = useState(Date.now());
+  useEffect(() => { const i = setInterval(() => setN(Date.now()), ms); return () => clearInterval(i); }, [ms]);
+  return n;
+}
+const fmtLeft = ms => { const t = Math.max(0, Math.floor(ms / 1000)), h = Math.floor(t / 3600), m = Math.floor(t % 3600 / 60); return h ? `${h}h ${String(m).padStart(2, '0')}m` : `${String(m).padStart(2, '0')}:${String(t % 60).padStart(2, '0')}`; };
+
+function Countdown({ b, grace }) {
+  const now = useNow();
+  const st = new Date(b.start_time).getTime(), en = new Date(b.end_time).getTime();
+  if (b.status !== 'confirmed' || now >= en) return null;
+  if (b.checked_in) return <span className="cd on">Ends in {fmtLeft(en - now)}</span>;
+  if (now < st - 6e5) return <span className="cd">Starts in {fmtLeft(st - now)}</span>;
+  if (now < st + grace * 6e4) return <span className="cd warn">Check in within {fmtLeft(st + grace * 6e4 - now)} or the room is released</span>;
+  return <span className="cd warn">Releasing the room…</span>;
+}
+
+function NowCard({ list, notify, onChanged }) {
+  const me = JSON.parse(localStorage.getItem('user') || 'null');
+  const grace = useLoad(api.config, []).data?.grace_minutes ?? 10;
+  const now = useNow();
+  const b = list.find(x => x.user_id === me?.id && x.status === 'confirmed' && now < new Date(x.end_time).getTime() && now >= new Date(x.start_time).getTime() - 6e5);
+  if (!b) return null;
+  const canIn = !b.checked_in && now <= new Date(b.start_time).getTime() + grace * 6e4;
+  const go = async () => { try { await api.checkIn(b.id); notify('Checked in. Enjoy your meeting!'); onChanged(); } catch (e) { notify(e.message, 'bad'); } };
+  return (
+    <div className={`nowcard ${b.checked_in ? 'in' : 'wait'}`}>
+      <div><small>{b.checked_in ? 'Your meeting is in progress' : 'Your meeting is about to start'}</small>
+        <h3>{b.title} · {b.room_name}</h3><p>{time(b.start_time)}–{time(b.end_time)}</p><Countdown b={b} grace={grace} /></div>
+      {canIn && <button className="btn" onClick={go}>Check in</button>}
+    </div>
+  );
+}
+
+const SLOTS = [[40, 320, 260, 200], [710, 40, 250, 170], [460, 40, 240, 170], [310, 320, 200, 200], [520, 320, 200, 200], [40, 40, 200, 170], [250, 40, 200, 170]];
+const pad2 = n => String(n).padStart(2, '0');
+
+function FloorMap({ tick, onBook }) {
+  const [date, setDate] = useState(today());
+  const [clock, setClock] = useState(() => new Date().toTimeString().slice(0, 5));
+  const [live, setLive] = useState(true);
+  const [sel, setSel] = useState(null);
+  const rooms = useLoad(() => api.rooms(), [tick]);
+  const bk = useLoad(() => api.bookings({ date }), [date, tick]);
+  useEffect(() => {
+    if (!live) return;
+    const i = setInterval(() => { setDate(today()); setClock(new Date().toTimeString().slice(0, 5)); }, 30000);
+    return () => clearInterval(i);
+  }, [live]);
+  const goNow = () => { setLive(true); setDate(today()); setClock(new Date().toTimeString().slice(0, 5)); };
+  const at = new Date(`${date}T${clock}:00`);
+  const list = bk.data || [];
+  const info = r => {
+    const mine = list.filter(b => b.room_id === r.id);
+    const cur = mine.find(b => new Date(b.start_time) <= at && new Date(b.end_time) > at);
+    const next = mine.find(b => new Date(b.start_time) > at);
+    return { mine, cur, next, status: r.unavailable ? 'off' : cur ? 'busy' : 'free' };
+  };
+  const sorted = [...(rooms.data || [])].sort((a, b) => b.capacity - a.capacity || a.name.localeCompare(b.name));
+  const slots = [...SLOTS].sort((a, b) => b[2] * b[3] - a[2] * a[3]);
+  const placed = sorted.map((r, i) => i < slots.length ? { r, x: slots[i][0], y: slots[i][1], w: slots[i][2], h: slots[i][3] }
+    : { r, x: 40 + ((i - slots.length) % 4) * 235, y: 560 + Math.floor((i - slots.length) / 4) * 140, w: 215, h: 120 });
+  const H = 560 + (sorted.length > slots.length ? 20 + Math.ceil((sorted.length - slots.length) / 4) * 140 : 0);
+  const room = sorted.find(r => r.id === sel);
+  const ri = room && info(room);
+  const bookIt = () => {
+    let [h, m] = clock.split(':').map(Number);
+    m = Math.ceil(m / 15) * 15; if (m === 60) { h += 1; m = 0; }
+    if (h < 8) { h = 8; m = 0; }
+    const eh = Math.min(20, h + 1);
+    onBook({ room_id: room.id, date, start: `${pad2(h)}:${pad2(m)}`, end: `${pad2(eh)}:${pad2(m)}` });
+  };
+  const label = (r, i) => i.status === 'off' ? 'Unavailable' : i.status === 'busy' ? `Busy until ${time(i.cur.end_time)}` : i.next ? `Free until ${time(i.next.start_time)}` : 'Free all day';
+  return (
+    <State s={rooms} empty="No rooms yet. An admin can add rooms on the Rooms page.">
+      <div className="bar">
+        <label>Date<input type="date" value={date} onChange={e => { setLive(false); setDate(e.target.value); }} /></label>
+        <label>Time<input type="time" value={clock} onChange={e => { setLive(false); setClock(e.target.value); }} /></label>
+        <button className={`btn ${live ? '' : 'ghost'}`} onClick={goNow}>{live ? 'Live (now)' : 'Back to now'}</button>
+        <div className="fm-legend"><span><i className="free" />Available</span><span><i className="busy" />Occupied</span><span><i className="off" />Unavailable</span></div>
+      </div>
+      {bk.error && <p className="state bad">{bk.error}</p>}
+      <div className="fm">
+        <div className="panel fm-map">
+          <svg viewBox={`0 0 1000 ${H}`} className="fm-svg" role="img" aria-label="Office floor plan">
+            <defs><pattern id="hatch" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="8" height="8" fill="#e5e7eb" /><line x1="0" y1="0" x2="0" y2="8" stroke="#9ca3af" strokeWidth="2" /></pattern></defs>
+            <rect x="10" y="10" width="980" height={H - 20} rx="20" className="fm-wall" />
+            <rect x="40" y="225" width="920" height="80" rx="10" className="fm-corridor" /><text x="500" y="271" className="fm-deco">CORRIDOR</text>
+            {[[730, 320, 110, 95, 'Pantry'], [850, 320, 110, 95, 'Restrooms'], [730, 425, 230, 95, 'Reception']].map(([x, y, w, h, t]) => (
+              <g key={t}><rect x={x} y={y} width={w} height={h} rx="10" className="fm-block" /><text x={x + w / 2} y={y + h / 2 + 5} className="fm-deco">{t}</text></g>))}
+            {placed.map(({ r, x, y, w, h }) => {
+              const i = info(r);
+              return (
+                <g key={r.id} className={`fm-room ${i.status} ${sel === r.id ? 'sel' : ''}`} tabIndex={0} role="button" aria-label={`${r.name}, ${r.capacity} seats, ${label(r, i)}`}
+                  onClick={() => setSel(r.id)} onKeyDown={e => (e.key === 'Enter' || e.key === ' ') && setSel(r.id)}>
+                  <rect x={x} y={y} width={w} height={h} rx="14" fill={i.status === 'off' ? 'url(#hatch)' : undefined} />
+                  <text x={x + 16} y={y + 34} className="n">{r.name}</text>
+                  <text x={x + 16} y={y + 58} className="s">{r.capacity} seats</text>
+                  <text x={x + 16} y={y + 82} className="t">{label(r, i)}</text>
+                  {Array.from({ length: Math.min(r.capacity, 12) }, (_, k) => <circle key={k} cx={x + 20 + k * 17} cy={y + h - 20} r="5" className="dot" />)}
+                </g>
+              );
+            })}
+          </svg>
+        </div>
+        <aside className="panel fm-panel">
+          {!room ? <p className="sub">Click a room on the map to see its capacity, amenities and bookings.</p> : <>
+            <h2>{room.name} <span className={`tag ${ri.status}`}>{ri.status === 'off' ? 'Unavailable' : ri.status === 'busy' ? 'Occupied' : 'Available'}</span></h2>
+            <p className="sub">{room.location} · {room.capacity} seats{room.needs_approval ? ' · needs approval' : ''}</p>
+            <div className="chips">{(room.amenities || '').split(',').map(a => a.trim()).filter(Boolean).map(a => <span className="chipx" key={a}>{a}</span>)}</div>
+            {ri.cur ? <div className="fm-now busy"><b>In use: {ri.cur.title}</b>
+              <p>{ri.cur.employee_name} · {time(ri.cur.start_time)}–{time(ri.cur.end_time)} · {ri.cur.attendees} attendees</p>{ri.cur.agenda && <p className="agenda">{ri.cur.agenda}</p>}</div>
+              : <div className={`fm-now ${ri.status}`}><b>{ri.status === 'off' ? 'Not bookable right now' : `Free at ${clock}`}</b>{ri.status !== 'off' && <p>{label(room, ri)}</p>}</div>}
+            <h3>Bookings on {dayLabel(date)}</h3>
+            {ri.mine.length ? ri.mine.map(b => <div className="next" key={b.id}><b>{time(b.start_time)}</b><div>{b.title}<small>{b.employee_name} · until {time(b.end_time)}{b.status === 'pending' ? ' · pending approval' : ''}</small></div></div>)
+              : <p className="sub">No bookings this day.</p>}
+            <button className="btn" style={{ marginTop: 14 }} disabled={room.unavailable} onClick={bookIt}>Book this room</button>
+          </>}
+        </aside>
+      </div>
+    </State>
+  );
+}
+
+const TITLES = { map: 'Floor map', users: 'Users', activity: 'Activity log', dashboard: 'Dashboard', calendar: 'Calendar', rooms: 'Meeting rooms', bookings: 'Bookings' };
 
 function Bell() {
   const [open, setOpen] = useState(false);
@@ -467,7 +654,7 @@ function Shell({ user, onLogout }) {
     <div className="shell">
       <aside>
         <div className="logo"><span>R</span>Room Board</div>
-        <nav>{[['dashboard', 'dash'], ['calendar', 'cal'], ['rooms', 'rooms'], ['bookings', 'list'], ...(user.role === 'admin' ? [['users', 'user'], ['activity', 'clock']] : [])].map(([k, i]) =>
+        <nav>{[['dashboard', 'dash'], ['calendar', 'cal'], ['rooms', 'rooms'], ['map', 'map'], ['bookings', 'list'], ...(user.role === 'admin' ? [['users', 'user'], ['activity', 'clock']] : [])].map(([k, i]) =>
           <button key={k} className={tab === k ? 'on' : ''} onClick={() => setTab(k)}><Icon n={i} />{TITLES[k]}</button>)}</nav>
         <button className="theme" onClick={() => setDark(!dark)}><Icon n="moon" />{dark ? 'Light mode' : 'Dark mode'}</button>
         <div className="me"><b>{user.name}</b><small>{user.role}</small></div>
@@ -480,8 +667,9 @@ function Shell({ user, onLogout }) {
           <div className="top-r"><Bell /><button className="btn" onClick={() => setModal({})}><Icon n="plus" s={16} /> New booking</button></div>
         </div>
         <main>
-          {tab === 'dashboard' && <Dashboard tick={tick} />}
+          {tab === 'dashboard' && <Dashboard tick={tick} notify={notify} onChanged={refresh} />}
           {tab === 'calendar' && <Calendar tick={tick} onBook={setModal} onEdit={setModal} />}
+          {tab === 'map' && <FloorMap tick={tick} onBook={setModal} />}
           {tab === 'rooms' && <Rooms tick={tick} onBook={setModal} notify={notify} onChanged={refresh} admin={user.role === 'admin'} />}
           {tab === 'bookings' && <Bookings tick={tick} onEdit={setModal} onChanged={refresh} notify={notify} me={user} />}
           {tab === 'users' && <Users me={user} notify={notify} />}
@@ -614,6 +802,7 @@ function AuthScreen({ onAuth }) {
   const [sent, setSent] = useState(false);
   const [ok, setOk] = useState('');
   const [msg, setMsg] = useState('');
+  const [note, setNote] = useState('');
   const [busy, setBusy] = useState(false);
   const [show, setShow] = useState(false);
   const set = k => e => setF({ ...f, [k]: e.target.value });
@@ -622,7 +811,8 @@ function AuthScreen({ onAuth }) {
   const pw = f.password;
   const score = [pw.length >= 8, /[a-z]/.test(pw) && /[A-Z]/.test(pw), /\d/.test(pw), /[^\w\s]/.test(pw)].filter(Boolean).length;
   const run = async fn => { setBusy(true); setMsg(''); try { await fn(); } catch (x) { setMsg(x.message); } finally { setBusy(false); } };
-  const sendCode = () => run(async () => { await api.sendCode(f.email); setSent(true); setMsg('Code sent. Check your inbox (or Mailpit at http://localhost:8025).'); });
+  const sendCode = () => run(async () => { const r = await api.sendCode(f.email); setSent(true);
+    setNote(r.real ? `Code sent to ${f.email}. Check your inbox and the spam folder.` : `Test mode: the code went to the local Mailpit inbox (http://localhost:8025), not to ${f.email}. Add your SMTP details to the .env file to send real emails.`); });
   const verify = () => run(async () => { await api.verify(f.email, code); setOk(f.email.toLowerCase()); });
   const submit = e => {
     e.preventDefault();
@@ -668,6 +858,7 @@ function AuthScreen({ onAuth }) {
         {reg && verified && f.password && <div className="au-str">{[0, 1, 2, 3].map(i => <i key={i} style={{ background: i < score ? ['#ef4444', '#f59e0b', '#84cc16', '#10b981'][score - 1] : undefined }} />)}
           <span>{['Too short', 'Weak', 'Fair', 'Good', 'Strong'][score]}</span></div>}
         {msg && <p className="state bad">{msg}</p>}
+        {note && !msg && reg && !verified && <p className="state">{note}</p>}
         <button className="btn" disabled={busy || (reg && !verified)}>{busy ? 'Please wait…' : reg ? 'Create account' : 'Log in'}</button>
         {!reg && <div className="au-demo"><span>Try a demo account:</span>
           <button type="button" className="au-chip" onClick={() => setF({ ...f, email: 'admin@roomboard.com', password: 'admin123' })}>Admin</button>
